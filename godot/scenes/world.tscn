@@ -1,0 +1,72 @@
+[gd_scene format=3 uid="uid://bw7cnmh230lqn"]
+
+[ext_resource type="PackedScene" path="res://scenes/player.tscn" id="1_player"]
+[ext_resource type="Shader" uid="uid://c13uj537qdokp" path="res://shaders/terrain.gdshader" id="2_shader"]
+[ext_resource type="Shader" uid="uid://ct68b76xteeal" path="res://shaders/water.gdshader" id="3_water_shader"]
+
+[sub_resource type="Environment" id="Environment_1"]
+background_mode = 2
+ambient_light_source = 2
+ambient_light_color = Color(0.5, 0.6, 0.7, 1)
+ambient_light_energy = 0.3
+tonemap_mode = 2
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_water"]
+render_priority = 0
+shader = ExtResource("3_water_shader")
+shader_parameter/planet_radius = 20000.0
+shader_parameter/sea_level = 50.0
+shader_parameter/color_deep = Color(0.02, 0.1, 0.36, 0.88)
+shader_parameter/color_shallow = Color(0.04, 0.26, 0.58, 0.72)
+shader_parameter/wave_speed = 0.4
+shader_parameter/wave_scale = 3.0
+shader_parameter/roughness = 0.05
+shader_parameter/metallic = 0.0
+
+[sub_resource type="SphereMesh" id="SphereMesh_ocean"]
+radius = 20050.0
+height = 40100.0
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_terrain"]
+render_priority = 0
+shader = ExtResource("2_shader")
+shader_parameter/planet_radius = 20000.0
+shader_parameter/alt_sea = 0.0
+shader_parameter/alt_beach = 60.0
+shader_parameter/alt_grass_end = 200.0
+shader_parameter/alt_rock_end = 380.0
+shader_parameter/alt_snow = 420.0
+shader_parameter/slope_rock_start = 0.35
+shader_parameter/slope_rock_full = 0.65
+shader_parameter/color_deep_water = Color(0.03, 0.12, 0.38, 1)
+shader_parameter/color_shallow_water = Color(0.06, 0.28, 0.6, 1)
+shader_parameter/color_sand = Color(0.76, 0.7, 0.5, 1)
+shader_parameter/color_grass = Color(0.18, 0.48, 0.1, 1)
+shader_parameter/color_rock = Color(0.4, 0.36, 0.3, 1)
+shader_parameter/color_snow = Color(0.92, 0.96, 1, 1)
+
+[node name="World" type="Node3D" unique_id=1341586118]
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=2026287468]
+environment = SubResource("Environment_1")
+
+[node name="Sun" type="DirectionalLight3D" parent="." unique_id=627671596]
+transform = Transform3D(0.8660254, 0.38302222, -0.32139382, 0, 0.64278764, 0.76604444, 0.5, -0.66341394, 0.5566704, 0, 0, 0)
+light_color = Color(1, 0.95, 0.85, 1)
+light_energy = 1.5
+shadow_enabled = true
+directional_shadow_max_distance = 500.0
+
+[node name="Ocean" type="MeshInstance3D" parent="." unique_id=1376434401]
+material_override = SubResource("ShaderMaterial_water")
+mesh = SubResource("SphereMesh_ocean")
+
+[node name="TerrainManager" type="TerrainManager" parent="." unique_id=197923065]
+player_path = NodePath("../Player")
+terrain_shader = SubResource("ShaderMaterial_terrain")
+
+[node name="FoliageSystem" type="FoliageSystem" parent="." unique_id=263080059]
+player_path = NodePath("../Player")
+
+[node name="Player" parent="." unique_id=38772837 instance=ExtResource("1_player")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 20003, 0)

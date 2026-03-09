@@ -36,18 +36,21 @@ height = 42000.0
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_clouds"]
 render_priority = 0
 shader = ExtResource("9_cloud_shader")
-shader_parameter/planet_radius = 20000.0
-shader_parameter/cloud_radius = 22500.0
+shader_parameter/cloud_inner_radius = 22200.0
+shader_parameter/cloud_outer_radius = 23200.0
 shader_parameter/cloud_coverage = 0.35
 shader_parameter/cloud_speed = 0.6
-shader_parameter/cloud_opacity = 0.82
+shader_parameter/cloud_opacity = 0.88
 shader_parameter/cloud_color_light = Color(1, 1, 1, 1)
-shader_parameter/cloud_color_dark = Color(0.55, 0.60, 0.65, 1)
-shader_parameter/time_offset = 0.0
+shader_parameter/cloud_color_dark = Color(0.38, 0.43, 0.52, 1)
+shader_parameter/sun_direction = Vector3(0, 1, 0)
+shader_parameter/sun_color = Color(1, 0.95, 0.85, 1)
+shader_parameter/moon_direction = Vector3(0, -1, 0)
+shader_parameter/moon_color = Color(0.35, 0.40, 0.55, 1)
 
 [sub_resource type="SphereMesh" id="SphereMesh_clouds"]
-radius = 22500.0
-height = 45000.0
+radius = 23200.0
+height = 46400.0
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_terrain"]
 render_priority = 0
@@ -100,6 +103,7 @@ planet_radius = 20000.0
 weather_seed = 99999
 weather_speed = 0.04
 player_path = NodePath("../Player")
+sun_path = NodePath("../Sun")
 cloud_material = SubResource("ShaderMaterial_clouds")
 
 [node name="FoliageSystem" type="FoliageSystem" parent="." unique_id=263080059]

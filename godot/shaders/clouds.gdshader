@@ -1,88 +1,170 @@
-// Animated volumetric cloud shell — spherical FBM noise layer orbiting the planet.
-// Rendered on a SphereMesh slightly above max terrain height.
-// render_mode: alpha blended, depth-tested but never writes depth, visible from inside.
+// Volumetric cloud layer — raymarched through a spherical shell between
+// cloud_inner_radius and cloud_outer_radius. The hosting SphereMesh sits at
+// cloud_outer_radius and acts as a bounding proxy; every fragment generates a
+// ray from the camera through that surface point and integrates density through
+// the cloud band.
 shader_type spatial;
 render_mode blend_mix, depth_draw_never, cull_disabled, unshaded;
 
-uniform float planet_radius : hint_range(100.0, 200000.0) = 20000.0;
-uniform float cloud_radius  : hint_range(100.0, 250000.0) = 22500.0;
+uniform float cloud_inner_radius : hint_range(10000.0, 250000.0) = 22200.0;
+uniform float cloud_outer_radius : hint_range(10000.0, 250000.0) = 23200.0;
 
-// 0 = clear sky, 1 = fully overcast.
-uniform float cloud_coverage : hint_range(0.0, 1.0) = 0.4;
+uniform float cloud_coverage : hint_range(0.0, 1.0) = 0.40;
+uniform float cloud_speed    : hint_range(0.0, 5.0) = 0.60;
+uniform float cloud_opacity  : hint_range(0.0, 1.0) = 0.88;
 
-// Animation speed (world-units per second of noise scroll).
-uniform float cloud_speed : hint_range(0.0, 10.0) = 0.6;
+uniform vec4 cloud_color_light : source_color = vec4(1.00, 1.00, 1.00, 1.0);
+uniform vec4 cloud_color_dark  : source_color = vec4(0.38, 0.43, 0.52, 1.0);
 
-// Overall cloud opacity at full coverage.
-uniform float cloud_opacity : hint_range(0.0, 1.0) = 0.85;
+// Driven each frame by WeatherSystem — direction FROM planet surface TOWARD the sun.
+// Defaults to "noon" if not set.
+uniform vec3 sun_direction  = vec3(0.0, 1.0, 0.0);
+uniform vec4 sun_color      : source_color = vec4(1.00, 0.95, 0.85, 1.0);
 
-// Base cloud colour (lit from sun direction approximated by a simple gradient).
-uniform vec4  cloud_color_light : source_color = vec4(1.0, 1.0, 1.0, 1.0);
-uniform vec4  cloud_color_dark  : source_color = vec4(0.55, 0.60, 0.65, 1.0);
+// Direction toward the moon (for night-side ambient tinting).
+uniform vec3 moon_direction = vec3(0.0, -1.0, 0.0);
+uniform vec4 moon_color     : source_color = vec4(0.35, 0.40, 0.55, 1.0);
 
-// Godot built-in time.
-uniform float time_offset = 0.0; // driven by WeatherSystem each frame
+// World-space position of this mesh vertex — used to reconstruct the ray direction.
+varying vec3 world_pos;
 
-varying vec3 sphere_pos;  // unit-sphere surface point (for FBM input)
+// ── Noise ─────────────────────────────────────────────────────────────────────
 
-// ── helpers ──────────────────────────────────────────────────────────────────
-
-float hash(vec3 p) {
+float hash3(vec3 p) {
     p = fract(p * vec3(443.8975, 397.2973, 491.1871));
     p += dot(p.zyx, p.xyz + 19.19);
     return fract(p.x * p.y * p.z);
 }
 
-float noise3(vec3 p) {
+float vnoise(vec3 p) {
     vec3 i = floor(p);
     vec3 f = fract(p);
     vec3 u = f * f * (3.0 - 2.0 * f);
-
     return mix(
-        mix(mix(hash(i),               hash(i + vec3(1,0,0)), u.x),
-            mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), u.x), u.y),
-        mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), u.x),
-            mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), u.x), u.y),
+        mix(mix(hash3(i),               hash3(i+vec3(1,0,0)), u.x),
+            mix(hash3(i+vec3(0,1,0)),   hash3(i+vec3(1,1,0)), u.x), u.y),
+        mix(mix(hash3(i+vec3(0,0,1)),   hash3(i+vec3(1,0,1)), u.x),
+            mix(hash3(i+vec3(0,1,1)),   hash3(i+vec3(1,1,1)), u.x), u.y),
         u.z);
 }
 
-// 5-octave FBM on the sphere surface.
-float fbm_clouds(vec3 p) {
-    float v = 0.0;
-    float a = 0.5;
-    float freq = 1.0;
+float fbm(vec3 p) {
+    float v = 0.0, a = 0.50;
     for (int i = 0; i < 5; i++) {
-        v += a * noise3(p * freq);
-        freq *= 2.1;
-        a    *= 0.48;
+        v += a * vnoise(p);
+        p *= 2.07; a *= 0.48;
     }
     return v;
 }
 
-// ── vertex ────────────────────────────────────────────────────────────────────
+// ── Ray / sphere ──────────────────────────────────────────────────────────────
 
-void vertex() {
-    // Unit sphere direction for this vertex (independent of shell radius).
-    sphere_pos = normalize((MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz);
+vec2 ray_sphere(vec3 ro, vec3 rd, float r) {
+    float b = dot(ro, rd);
+    float c = dot(ro, ro) - r * r;
+    float d = b * b - c;
+    if (d < 0.0) return vec2(-1e9, -1e9);
+    float s = sqrt(d);
+    return vec2(-b - s, -b + s);
 }
 
-// ── fragment ──────────────────────────────────────────────────────────────────
+// ── Vertex ────────────────────────────────────────────────────────────────────
+
+void vertex() {
+    world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+
+// ── Fragment ──────────────────────────────────────────────────────────────────
 
 void fragment() {
-    // Animate noise by scrolling along one axis with time.
-    float t  = (TIME + time_offset) * cloud_speed * 0.0001;
-    vec3  sp = sphere_pos + vec3(t, t * 0.4, 0.0);
+    vec3  ro    = CAMERA_POSITION_WORLD;
+    vec3  rd    = normalize(world_pos - ro);
+    float cam_r = length(ro);
 
-    float raw     = fbm_clouds(sp * 3.5);
-    // Remap: coverage pushes the threshold down → more cloud visible.
-    float density = smoothstep(1.0 - cloud_coverage, 1.0, raw);
+    vec2 outer = ray_sphere(ro, rd, cloud_outer_radius);
+    vec2 inner = ray_sphere(ro, rd, cloud_inner_radius);
 
-    if (density < 0.01) discard;
+    float t0, t1;
 
-    // Simple sun shading: brighter toward +Y (approximate sun direction).
-    float sun_d = clamp(dot(sphere_pos, vec3(0.0, 1.0, 0.0)) * 0.5 + 0.7, 0.0, 1.0);
-    vec3  col   = mix(cloud_color_dark.rgb, cloud_color_light.rgb, sun_d);
+    if (cam_r < cloud_inner_radius) {
+        // Camera below cloud layer.
+        if (inner.y < 0.0 || outer.y < 0.0) discard;
+        t0 = max(0.0, inner.y);
+        t1 = outer.y;
 
-    ALBEDO   = col;
-    ALPHA    = density * cloud_opacity;
+    } else if (cam_r < cloud_outer_radius) {
+        // Camera inside the cloud layer.
+        t0 = 0.0;
+        float t_inner_fwd = (inner.x > 0.0) ? inner.x : 1e9;
+        t1 = min(outer.y, t_inner_fwd);
+
+    } else {
+        // Camera above cloud layer.
+        if (outer.x < 0.0) discard;
+        t0 = outer.x;
+        t1 = (inner.x > 0.0 && inner.x < outer.y) ? inner.x : outer.y;
+    }
+
+    if (t0 >= t1 || t1 <= 0.0) discard;
+
+    // Cap to 3× layer thickness to bound cost on tangent rays.
+    float layer = cloud_outer_radius - cloud_inner_radius;
+    t1 = min(t1, t0 + layer * 3.0);
+
+    // ── Volumetric integration ────────────────────────────────────────────────
+    const int STEPS = 16;
+    float step_size = (t1 - t0) / float(STEPS);
+    float extinction = 0.0;
+    // Approximate in-scattering aligned with sun: brighter when ray aims toward sun.
+    float sun_scatter = 0.0;
+    float anim        = TIME * cloud_speed * 0.00004;
+
+    for (int i = 0; i < STEPS; i++) {
+        float t = t0 + (float(i) + 0.5) * step_size;
+        vec3  p = ro + rd * t;
+
+        // Height gradient: fades at top and bottom edges for rounded cloud shapes.
+        float h = (length(p) - cloud_inner_radius) / layer;
+        h = clamp(h, 0.0, 1.0);
+        float height_fade = smoothstep(0.0, 0.25, h) * smoothstep(1.0, 0.72, h);
+
+        vec3  sp  = normalize(p) * 3.8 + vec3(anim, anim * 0.37, 0.0);
+        float raw = fbm(sp);
+        float d   = smoothstep(1.0 - cloud_coverage, 1.0, raw) * height_fade;
+
+        // Beer-Lambert: scale so a full 1000 m column gives ~90% opacity.
+        float step_ext = d * step_size * 0.0035;
+        extinction  += step_ext;
+        // Henyey-Greenstein-ish forward scatter: more light where ray ≈ sun direction.
+        float phase  = max(0.0, dot(rd, sun_direction));
+        sun_scatter += d * step_ext * (0.5 + 1.5 * phase * phase);
+    }
+
+    float cloud_alpha = 1.0 - exp(-extinction);
+    if (cloud_alpha < 0.02) discard;
+
+    // ── Lighting from actual sun and moon ─────────────────────────────────────
+    // sun_dot > 0: sun-lit side.  moon_dot > 0: moon-lit side.
+    vec3 surf_normal = normalize(world_pos);
+
+    float sun_dot  = dot(surf_normal, sun_direction);
+    float moon_dot = dot(surf_normal, moon_direction);
+
+    // Diffuse top-lighting from sun.
+    float sun_diff  = clamp(sun_dot  * 0.7 + 0.3, 0.0, 1.0);
+    // Faint moon ambient on the night side.
+    float moon_diff = clamp(moon_dot * 0.5 + 0.15, 0.0, 1.0) * clamp(-sun_dot + 0.2, 0.0, 1.0);
+
+    vec3 lit = cloud_color_light.rgb * sun_diff  * sun_color.rgb
+             + cloud_color_dark.rgb  * moon_diff * moon_color.rgb;
+
+    // Add in-scattered sun glow (silver lining / god rays).
+    lit += sun_color.rgb * sun_scatter * 0.4;
+
+    // Dark underside: cloud bases lit only by ambient skylight.
+    float underside = 1.0 - clamp(sun_dot + 0.4, 0.0, 1.0);
+    lit  = mix(lit, cloud_color_dark.rgb * 0.5, underside * 0.5);
+
+    ALBEDO = clamp(lit, 0.0, 1.0);
+    ALPHA  = clamp(cloud_alpha * cloud_opacity, 0.0, 1.0);
 }

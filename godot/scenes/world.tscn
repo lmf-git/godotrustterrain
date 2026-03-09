@@ -3,6 +3,12 @@
 [ext_resource type="PackedScene" path="res://scenes/player.tscn" id="1_player"]
 [ext_resource type="Shader" uid="uid://c13uj537qdokp" path="res://shaders/terrain.gdshader" id="2_shader"]
 [ext_resource type="Shader" uid="uid://ct68b76xteeal" path="res://shaders/water.gdshader" id="3_water_shader"]
+[ext_resource type="Script" uid="uid://cq5ytx4graj57" path="res://scripts/world.gd" id="4_world"]
+[ext_resource type="Texture2D" path="res://assets/textures/terrain/rass-green.jpg" id="5_tex_grass"]
+[ext_resource type="Texture2D" path="res://assets/textures/terrain/andy-ground.jpg" id="6_tex_sand"]
+[ext_resource type="Texture2D" path="res://assets/textures/terrain/estern-barren.jpg" id="7_tex_rock"]
+[ext_resource type="Texture2D" path="res://assets/textures/terrain/mntn-snow-greys.jpg" id="8_tex_snow"]
+[ext_resource type="Shader" path="res://shaders/clouds.gdshader" id="9_cloud_shader"]
 
 [sub_resource type="Environment" id="Environment_1"]
 background_mode = 2
@@ -15,7 +21,7 @@ tonemap_mode = 2
 render_priority = 0
 shader = ExtResource("3_water_shader")
 shader_parameter/planet_radius = 20000.0
-shader_parameter/sea_level = 50.0
+shader_parameter/sea_level = 1000.0
 shader_parameter/color_deep = Color(0.02, 0.1, 0.36, 0.88)
 shader_parameter/color_shallow = Color(0.04, 0.26, 0.58, 0.72)
 shader_parameter/wave_speed = 0.4
@@ -24,28 +30,45 @@ shader_parameter/roughness = 0.05
 shader_parameter/metallic = 0.0
 
 [sub_resource type="SphereMesh" id="SphereMesh_ocean"]
-radius = 20050.0
-height = 40100.0
+radius = 21000.0
+height = 42000.0
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_clouds"]
+render_priority = 0
+shader = ExtResource("9_cloud_shader")
+shader_parameter/planet_radius = 20000.0
+shader_parameter/cloud_radius = 22500.0
+shader_parameter/cloud_coverage = 0.35
+shader_parameter/cloud_speed = 0.6
+shader_parameter/cloud_opacity = 0.82
+shader_parameter/cloud_color_light = Color(1, 1, 1, 1)
+shader_parameter/cloud_color_dark = Color(0.55, 0.60, 0.65, 1)
+shader_parameter/time_offset = 0.0
+
+[sub_resource type="SphereMesh" id="SphereMesh_clouds"]
+radius = 22500.0
+height = 45000.0
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_terrain"]
 render_priority = 0
 shader = ExtResource("2_shader")
 shader_parameter/planet_radius = 20000.0
-shader_parameter/alt_sea = 0.0
-shader_parameter/alt_beach = 60.0
-shader_parameter/alt_grass_end = 200.0
-shader_parameter/alt_rock_end = 380.0
-shader_parameter/alt_snow = 420.0
+shader_parameter/alt_sea = 1000.0
+shader_parameter/alt_beach = 1100.0
+shader_parameter/alt_grass_end = 1400.0
+shader_parameter/alt_rock_end = 1650.0
+shader_parameter/alt_snow = 1820.0
 shader_parameter/slope_rock_start = 0.35
 shader_parameter/slope_rock_full = 0.65
-shader_parameter/color_deep_water = Color(0.03, 0.12, 0.38, 1)
 shader_parameter/color_shallow_water = Color(0.06, 0.28, 0.6, 1)
-shader_parameter/color_sand = Color(0.76, 0.7, 0.5, 1)
-shader_parameter/color_grass = Color(0.18, 0.48, 0.1, 1)
-shader_parameter/color_rock = Color(0.4, 0.36, 0.3, 1)
-shader_parameter/color_snow = Color(0.92, 0.96, 1, 1)
+shader_parameter/tex_grass = ExtResource("5_tex_grass")
+shader_parameter/tex_sand = ExtResource("6_tex_sand")
+shader_parameter/tex_rock = ExtResource("7_tex_rock")
+shader_parameter/tex_snow = ExtResource("8_tex_snow")
+shader_parameter/tex_scale = 0.04
 
 [node name="World" type="Node3D" unique_id=1341586118]
+script = ExtResource("4_world")
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=2026287468]
 environment = SubResource("Environment_1")
@@ -62,11 +85,45 @@ material_override = SubResource("ShaderMaterial_water")
 mesh = SubResource("SphereMesh_ocean")
 
 [node name="TerrainManager" type="TerrainManager" parent="." unique_id=197923065]
+min_collision_depth = 5
+noise_amplitude = 2000.0
+noise_scale = 1.5
 player_path = NodePath("../Player")
 terrain_shader = SubResource("ShaderMaterial_terrain")
 
-[node name="FoliageSystem" type="FoliageSystem" parent="." unique_id=263080059]
+[node name="CloudLayer" type="MeshInstance3D" parent="." unique_id=441230001]
+material_override = SubResource("ShaderMaterial_clouds")
+mesh = SubResource("SphereMesh_clouds")
+
+[node name="WeatherSystem" type="WeatherSystem" parent="." unique_id=441230002]
+planet_radius = 20000.0
+weather_seed = 99999
+weather_speed = 0.04
 player_path = NodePath("../Player")
+cloud_material = SubResource("ShaderMaterial_clouds")
+
+[node name="FoliageSystem" type="FoliageSystem" parent="." unique_id=263080059]
+foliage_distance = 150.0
+grass_count = 800
+sea_level = 1000.0
+noise_amplitude = 2000.0
+noise_scale = 1.5
+player_path = NodePath("../Player")
+
+[node name="LoadingUI" type="CanvasLayer" parent="." unique_id=2025002442]
+
+[node name="Label" type="Label" parent="LoadingUI" unique_id=934401999]
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -120.0
+offset_top = -20.0
+offset_right = 120.0
+offset_bottom = 20.0
+text = "Loading terrain..."
+horizontal_alignment = 1
 
 [node name="Player" parent="." unique_id=38772837 instance=ExtResource("1_player")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 20003, 0)

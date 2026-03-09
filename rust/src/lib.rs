@@ -5,6 +5,7 @@ mod foliage_system;
 mod noise_gen;
 mod planet_math;
 mod terrain_manager;
+mod weather_system;
 
 // Classes are registered automatically by #[derive(GodotClass)] in each module.
 

@@ -27,8 +27,7 @@ var pitch : float = 0.0
 # =============================================================================
 func _ready() -> void:
 	Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
-	# Spawn on north-pole surface, slightly above ground.
-	global_position = Vector3(0.0, planet_radius + 3.0, 0.0)
+	# Position is set by world.gd after terrain loads — don't override it here.
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion and \

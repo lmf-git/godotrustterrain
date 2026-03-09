@@ -113,9 +113,9 @@ impl INode3D for TerrainManager {
             mesh_tx: Some(tx),
             mesh_rx: Some(rx),
             lod_timer: 0.0,
-            lod_interval: 0.3,
+            lod_interval: 0.5,
             last_player_pos: Vector3::ZERO,
-            lod_moved_threshold: 50.0,
+            lod_moved_threshold: 100.0,
         }
     }
 
@@ -158,11 +158,14 @@ impl INode3D for TerrainManager {
 
 #[godot_api]
 impl TerrainManager {
-    /// True once at least one collision-capable chunk is active in the scene.
-    /// Used by world.gd to gate player spawn (prevents falling through unloaded terrain).
+    /// True once all 6 root-face chunks are active (collision covers the whole planet).
+    /// Used by world.gd to gate player spawn — prevents landing before collision exists.
     #[func]
     pub fn is_terrain_ready(&self) -> bool {
-        self.chunks.values().any(|v| matches!(v, ChunkState::Active(_)))
+        (0u8..6).all(|face| {
+            let key = ChunkKey { face, depth: 0, cx: 0, cy: 0 };
+            matches!(self.chunks.get(&key), Some(ChunkState::Active(_)))
+        })
     }
 
     /// Height (metres) at a world-space surface position.
@@ -196,8 +199,12 @@ impl TerrainManager {
     }
 
     /// Drain the mpsc channel and promote Generating chunks to Active.
+    /// Capped at 4 per frame so mesh-building never spikes the main thread.
     fn apply_pending_meshes(&mut self) {
-        while let Some(result) = self.mesh_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        for _ in 0..4 {
+            let Some(result) = self.mesh_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+                break;
+            };
             let key = result.key;
 
             // If cancelled while generating, discard.
@@ -218,17 +225,20 @@ impl TerrainManager {
         let mut verts   = PackedVector3Array::new();
         let mut normals = PackedVector3Array::new();
         let mut uvs     = PackedVector2Array::new();
+        let mut uv2s    = PackedVector2Array::new();   // UV2.x = CDLOD morph height delta
         let mut indices = PackedInt32Array::new();
 
         for &v in &data.vertices { verts.push(v); }
         for &n in &data.normals  { normals.push(n); }
         for &uv in &data.uvs     { uvs.push(uv); }
+        for &d in &data.morph_height_deltas { uv2s.push(Vector2::new(d, 0.0)); }
         for &i in &data.indices  { indices.push(i); }
 
         // Surface array layout expected by ArrayMesh.add_surface_from_arrays:
         //   index 0 = ARRAY_VERTEX
         //   index 1 = ARRAY_NORMAL
         //   index 4 = ARRAY_TEX_UV
+        //   index 5 = ARRAY_TEX_UV2  (CDLOD morph delta)
         //   index 12 = ARRAY_INDEX
         //   total size = 13 (ARRAY_MAX)
         let mut arrays = Array::<Variant>::new();
@@ -236,6 +246,7 @@ impl TerrainManager {
         arrays.set(0,  &verts.to_variant());
         arrays.set(1,  &normals.to_variant());
         arrays.set(4,  &uvs.to_variant());
+        arrays.set(5,  &uv2s.to_variant());
         arrays.set(12, &indices.to_variant());
 
         let mut mesh = ArrayMesh::new_gd();
@@ -254,6 +265,29 @@ impl TerrainManager {
         // Add as child of TerrainManager (must be on main thread — we are).
         let child = mi.clone().upcast::<Node>();
         self.base_mut().add_child(&child);
+
+        // ── CDLOD instance shader parameters ─────────────────────────────
+        // morph_range_start/end are the camera distances between which this chunk's
+        // odd vertices morph toward their parent-LOD positions (t=0→1).
+        // Computed once per chunk; the vertex shader reads them via instance uniforms.
+        let split_dist = chunk_arc_len(key.depth, self.planet_radius) as f32
+            * self.split_distance_factor as f32;
+        let morph_range_end   = split_dist;
+        let morph_range_start = split_dist * 0.66;
+        mi.call(
+            "set_instance_shader_parameter",
+            &[
+                StringName::from("morph_range_start").to_variant(),
+                (morph_range_start as f64).to_variant(),
+            ],
+        );
+        mi.call(
+            "set_instance_shader_parameter",
+            &[
+                StringName::from("morph_range_end").to_variant(),
+                (morph_range_end as f64).to_variant(),
+            ],
+        );
 
         // Collision — only for close chunks so distant geometry doesn't waste physics budget.
         if key.depth >= self.min_collision_depth {
@@ -279,11 +313,47 @@ impl TerrainManager {
             .cloned()
             .collect();
 
-        // Active chunks no longer needed.
+        // Active chunks no longer needed — but delay removal until replacements are ready
+        // to prevent visual holes during LOD transitions.
         let to_remove: Vec<ChunkKey> = self.chunks
             .iter()
             .filter_map(|(k, v)| {
                 if !desired.contains(k) && matches!(v, ChunkState::Active(_)) {
+                    // SPLIT: this chunk is being replaced by its 4 children.
+                    if k.depth < self.max_depth {
+                        let any_child_desired = (0u32..2).any(|dy| (0u32..2).any(|dx| {
+                            desired.contains(&ChunkKey {
+                                face: k.face, depth: k.depth + 1,
+                                cx: k.cx * 2 + dx, cy: k.cy * 2 + dy,
+                            })
+                        }));
+                        if any_child_desired {
+                            // Keep until all 4 children are active.
+                            let all_active = (0u32..2).all(|dy| (0u32..2).all(|dx| {
+                                matches!(self.chunks.get(&ChunkKey {
+                                    face: k.face, depth: k.depth + 1,
+                                    cx: k.cx * 2 + dx, cy: k.cy * 2 + dy,
+                                }), Some(ChunkState::Active(_)))
+                            }));
+                            return if all_active { Some(*k) } else { None };
+                        }
+                    }
+                    // MERGE: this chunk is being replaced by its parent.
+                    if k.depth > 0 {
+                        let parent = ChunkKey {
+                            face: k.face, depth: k.depth - 1,
+                            cx: k.cx / 2, cy: k.cy / 2,
+                        };
+                        if desired.contains(&parent) {
+                            // Keep until parent is active.
+                            return if matches!(self.chunks.get(&parent), Some(ChunkState::Active(_))) {
+                                Some(*k)
+                            } else {
+                                None
+                            };
+                        }
+                    }
+                    // No pending replacement — remove immediately.
                     Some(*k)
                 } else {
                     None

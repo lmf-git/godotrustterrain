@@ -141,6 +141,7 @@ impl FoliageSystem {
 
     fn refresh_patches(&mut self, player_pos: Vector3) {
         let radius = self.planet_radius as f32;
+        let Some(noise) = self.noise.clone() else { return };
         let unit_player = player_pos / radius;
         let (face, pu, pv) = sphere_to_face_uv([
             unit_player.x as f64,
@@ -176,13 +177,15 @@ impl FoliageSystem {
                     cy: cy as u32,
                 };
 
-                // Distance check: patch centre must be within foliage_distance
+                // Distance check: use actual terrain surface height, not base sphere.
                 let (u0, u1, v0, v1) = chunk_uv_bounds(FOLIAGE_DEPTH, cx as u32, cy as u32);
                 let sp = spherify(face, (u0 + u1) * 0.5, (v0 + v1) * 0.5);
+                let h = noise.height_at(sp);
+                let patch_r = self.planet_radius + h;
                 let patch_world = Vector3::new(
-                    (sp[0] * self.planet_radius) as f32,
-                    (sp[1] * self.planet_radius) as f32,
-                    (sp[2] * self.planet_radius) as f32,
+                    (sp[0] * patch_r) as f32,
+                    (sp[1] * patch_r) as f32,
+                    (sp[2] * patch_r) as f32,
                 );
                 if player_pos.distance_to(patch_world) <= self.foliage_distance {
                     desired.insert(key);
@@ -237,6 +240,7 @@ impl FoliageSystem {
             radius, sea_level, 0.7, // max slope for grass
             &noise,
             0.4, 1.0, 1.5, // min/max scale
+            0.4,            // surface_offset: half of grass mesh height (0.8/2)
         );
 
         // ── sample rock positions ─────────────────────────────────────────
@@ -248,6 +252,7 @@ impl FoliageSystem {
             radius, sea_level, 0.95, // rocks on steeper slopes too
             &noise,
             0.3, 0.8, 1.5,
+            0.25,           // surface_offset: sphere radius
         );
 
         let mut nodes: Vec<Gd<MultiMeshInstance3D>> = Vec::new();
@@ -285,7 +290,7 @@ impl FoliageSystem {
         // ── mesh shape ────────────────────────────────────────────────────
         let mesh: Gd<godot::classes::Mesh> = if is_grass {
             let mut m = BoxMesh::new_gd();
-            m.set_size(Vector3::new(0.1, 0.6, 0.1));
+            m.set_size(Vector3::new(0.04, 0.8, 0.04));
             m.upcast()
         } else {
             let mut m = SphereMesh::new_gd();
@@ -349,6 +354,7 @@ fn sample_transforms(
     noise: &PlanetNoise,
     scale_min: f32, scale_max: f32,
     scale_y_mult: f32,
+    surface_offset: f32,
 ) -> Vec<Transform3D> {
     let mut out = Vec::with_capacity(count as usize);
 
@@ -376,8 +382,9 @@ fn sample_transforms(
         let sx: f32 = rng.gen_range(scale_min..scale_max);
         let sy = sx * scale_y_mult;
         let scaled = Basis::from_scale(Vector3::new(sx, sy, sx)) * basis;
-
-        out.push(Transform3D::new(scaled, world_pos));
+        // Lift origin so the mesh base sits on the surface instead of being half-buried.
+        let origin = world_pos + up * (surface_offset * sy);
+        out.push(Transform3D::new(scaled, origin));
     }
     out
 }
